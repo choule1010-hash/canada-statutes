@@ -3,206 +3,149 @@ import html
 import json
 import os
 import re
-import xml.etree.ElementTree as ET
 from pathlib import Path
-
-XML_ROOT = Path("laws-lois-xml/eng")
-if not XML_ROOT.exists():
-    XML_ROOT = Path("laws-lois-xml")
 
 DIST = Path("dist")
 LAWS_DIR = DIST / "laws"
 
+JURISDICTION_NAMES = {
+    "FED": "Federal (Canada)",
+    "AB": "Alberta",
+    "BC": "British Columbia",
+    "MB": "Manitoba",
+    "NB": "New Brunswick",
+    "NL": "Newfoundland and Labrador",
+    "NS": "Nova Scotia",
+    "NT": "Northwest Territories",
+    "NU": "Nunavut",
+    "ON": "Ontario",
+    "PE": "Prince Edward Island",
+    "QC": "Quebec",
+    "SK": "Saskatchewan",
+    "YT": "Yukon",
+}
+
 
 def slugify(value: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9_-]+", "-", value.strip()).strip("-").lower()
-    return s or "statute"
+    return s[:90] or "statute"
 
 
-def get_text(elem) -> str:
-    if elem is None:
-        return ""
-    return " ".join("".join(elem.itertext()).split())
+def pick_first(row: dict, keys: tuple, default: str = "") -> str:
+    for k in keys:
+        val = row.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return default
 
 
-def find_first_text(root, tags) -> str:
-    for tag in tags:
-        el = root.find(f".//{tag}")
-        if el is not None:
-            txt = get_text(el)
-            if txt:
-                return txt
-    return ""
+def parse_dataset_code(code: str):
+    parts = (code or "").upper().split("-")
+    kind = "Regulation" if "REGULATION" in (code or "").upper() else "Act"
+    jur_code = parts[-1] if len(parts) > 1 else "FED"
+    jur_name = JURISDICTION_NAMES.get(jur_code, jur_code)
+    return kind, jur_code, jur_name
 
 
-def parse_xml_file(path: Path, kind: str):
-    try:
-        tree = ET.parse(path)
-        root = tree.getroot()
-    except Exception:
-        return None
-
-    short_title = find_first_text(root, ["ShortTitle", "TitleText"]) or path.stem
-    long_title = find_first_text(root, ["LongTitle"])
-    citation = find_first_text(root, ["ConsolidatedNumber", "Chapter", "InstrumentNumber"])
-    current_to = root.attrib.get("lims:inforce-start-date", "") or find_first_text(
-        root, ["ConsolidationDate"]
+def render_law_page(item: dict, body_text: str) -> str:
+    paragraphs = "".join(
+        f'<p class="text-sm text-slate-700 leading-relaxed mt-2.5 whitespace-pre-line">{html.escape(p)}</p>'
+        for p in body_text.split("\n\n")
+        if p.strip()
     )
-    last_amended = find_first_text(root, ["LastAmendedDate"])
-
-    sections = []
-    for sec in root.findall(".//Section"):
-        label = find_first_text(sec, ["Label"])
-        marginal = find_first_text(sec, ["MarginalNote"])
-        body_parts = []
-        for child in sec:
-            tag = child.tag.split("}")[-1]
-            if tag in ("Label", "MarginalNote", "HistoricalNote"):
-                continue
-            txt = get_text(child)
-            if txt:
-                body_parts.append(txt)
-        body = "\n".join(body_parts).strip()
-        if label or marginal or body:
-            sections.append(
-                {
-                    "label": label or "—",
-                    "marginal": marginal,
-                    "body": body,
-                }
-            )
-
-    if not sections:
-        full_text = get_text(root)
-        if full_text:
-            sections.append({"label": "Full Text", "marginal": "", "body": full_text[:20000]})
-
-    return {
-        "id": slugify(f"{kind}-{path.stem}"),
-        "kind": kind,
-        "title": short_title,
-        "long_title": long_title,
-        "citation": citation or path.stem,
-        "current_to": current_to or "See Justice Canada",
-        "last_amended": last_amended or "—",
-        "sections": sections,
-    }
-
-
-def render_law_page(law: dict) -> str:
-    sections_html = []
-    for sec in law["sections"]:
-        sec_id = slugify(f"sec-{sec['label']}")
-        marginal_html = (
-            f'<h3 class="text-base font-semibold text-slate-900">{html.escape(sec["marginal"])}</h3>'
-            if sec["marginal"]
-            else ""
-        )
-        paragraphs = "".join(
-            f'<p class="text-sm text-slate-700 leading-relaxed mt-2">{html.escape(p)}</p>'
-            for p in sec["body"].split("\n")
-            if p.strip()
-        )
-        sections_html.append(
-            f"""
-            <article id="{sec_id}" class="py-5 border-b border-slate-200">
-              <div class="flex items-center gap-2.5 flex-wrap">
-                <span class="px-2 py-0.5 rounded bg-slate-900 text-white text-xs font-mono font-bold">s. {html.escape(sec["label"])}</span>
-                {marginal_html}
-              </div>
-              {paragraphs}
-            </article>"""
-        )
+    source_link = (
+        f'<a href="{html.escape(item["source_url"])}" target="_blank" rel="noopener noreferrer" '
+        f'class="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:text-red-700">Official Source &nearr;</a>'
+        if item["source_url"]
+        else ""
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{html.escape(law["title"])} — Canada Statute Explorer</title>
+  <title>{html.escape(item["title"])} — Canadian Statute Law</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
   <header class="bg-slate-900 text-white border-b border-slate-800">
     <div class="max-w-4xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
       <a href="../index.html" class="text-sm font-semibold text-slate-200 hover:text-white">&larr; Back to All Statutes</a>
-      <span class="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700">{html.escape(law["kind"])}</span>
+      <div class="flex items-center gap-2">
+        <span class="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700" data-pagefind-filter="jurisdiction">{html.escape(item["jurisdiction"])}</span>
+        <span class="text-xs px-2.5 py-1 rounded-full bg-red-600/20 text-red-200 border border-red-500/30" data-pagefind-filter="type">{html.escape(item["kind"])}</span>
+      </div>
     </div>
   </header>
   <main class="max-w-4xl mx-auto px-4 sm:px-6 py-8" data-pagefind-body>
-    <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 sm:p-8">
-      <p class="text-xs font-mono text-red-700 font-semibold" data-pagefind-meta="citation">{html.escape(law["citation"])}</p>
-      <h1 class="text-2xl sm:text-3xl font-bold text-slate-900 mt-1" data-pagefind-meta="title">{html.escape(law["title"])}</h1>
-      <p class="text-sm text-slate-500 mt-1">{html.escape(law["long_title"])}</p>
-      <div class="mt-4 flex flex-wrap gap-4 text-xs text-slate-600 pb-5 border-b border-slate-200">
-        <span><strong>Current to:</strong> {html.escape(law["current_to"])}</span>
-        <span><strong>Last amended:</strong> {html.escape(law["last_amended"])}</span>
-        <span><strong>Sections:</strong> {len(law["sections"])}</span>
+    <article class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 sm:p-8">
+      <p class="text-xs font-mono text-red-700 font-semibold" data-pagefind-meta="citation">{html.escape(item["citation"])}</p>
+      <h1 class="text-2xl sm:text-3xl font-bold text-slate-900 mt-1" data-pagefind-meta="title">{html.escape(item["title"])}</h1>
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 pb-5 border-b border-slate-200">
+        <span><strong>Jurisdiction:</strong> {html.escape(item["jurisdiction"])} · <strong>Type:</strong> {html.escape(item["kind"])}</span>
+        {source_link}
       </div>
-      <div>
-        {"".join(sections_html)}
+      <div class="mt-4">
+        {paragraphs}
       </div>
-    </div>
+    </article>
   </main>
 </body>
 </html>"""
 
 
-def render_index(laws: list, built_at: str) -> str:
-    laws_json = json.dumps(
-        [
-            {
-                "id": l["id"],
-                "kind": l["kind"],
-                "title": l["title"],
-                "citation": l["citation"],
-                "current_to": l["current_to"],
-                "last_amended": l["last_amended"],
-                "sections": len(l["sections"]),
-            }
-            for l in laws
-        ]
+def render_index(items: list, jurisdictions: list, built_at: str) -> str:
+    items_json = json.dumps(items)
+    jur_options = "".join(
+        f'<option value="{html.escape(j)}">{html.escape(j)}</option>'
+        for j in sorted(jurisdictions)
     )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Canadian Federal Statute Law</title>
+  <title>Canadian Statute Law — Federal, Provincial &amp; Territorial</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <link href="./pagefind/pagefind-ui.css" rel="stylesheet" />
   <script src="./pagefind/pagefind-ui.js"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
   <header class="bg-slate-900 text-white border-b border-slate-800">
-    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-6 flex flex-wrap items-center justify-between gap-4">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex flex-wrap items-center justify-between gap-4">
       <div>
-        <h1 class="text-2xl font-bold tracking-tight">Canadian Federal Statute Law</h1>
-        <p class="text-xs text-slate-400 mt-1">Consolidated Acts &amp; Regulations sourced from Justice Canada · Last built {html.escape(built_at)}</p>
+        <h1 class="text-2xl font-bold tracking-tight">Canadian Statute Law</h1>
+        <p class="text-xs text-slate-400 mt-1">Federal, Provincial &amp; Territorial Acts &amp; Regulations (A2AJ Open Corpus) · Last built {html.escape(built_at)}</p>
       </div>
       <span class="text-xs font-medium px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-        {len(laws)} Consolidated Instruments
+        {len(items):,} Laws &amp; Regulations
       </span>
     </div>
   </header>
 
-  <main class="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+  <main class="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
     <section class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">
       <h2 class="text-sm font-semibold text-slate-800 mb-2">Full-Text Search Across All Statutes</h2>
       <div id="search"></div>
     </section>
 
     <section class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-3">
         <input id="titleFilter" type="search" placeholder="Filter directory by title or citation..."
           class="flex-1 min-w-[220px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-red-500" />
+        <select id="jurFilter" class="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm">
+          <option value="All">All Jurisdictions</option>
+          {jur_options}
+        </select>
         <select id="kindFilter" class="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm">
           <option value="All">All Types</option>
           <option value="Act">Acts Only</option>
           <option value="Regulation">Regulations Only</option>
         </select>
       </div>
-      <div id="directory" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+      <p id="dirCount" class="text-xs text-slate-500"></p>
+      <div id="directory" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
     </section>
   </main>
 
@@ -213,33 +156,40 @@ def render_index(laws: list, built_at: str) -> str:
       }}
     }});
 
-    const LAWS = {laws_json};
+    const LAWS = {items_json};
     const dirEl = document.getElementById('directory');
+    const countEl = document.getElementById('dirCount');
     const titleInput = document.getElementById('titleFilter');
+    const jurSelect = document.getElementById('jurFilter');
     const kindSelect = document.getElementById('kindFilter');
 
     function renderDirectory() {{
       const q = titleInput.value.trim().toLowerCase();
+      const jur = jurSelect.value;
       const kind = kindSelect.value;
       const filtered = LAWS.filter(l => {{
+        if (jur !== 'All' && l.jurisdiction !== jur) return false;
         if (kind !== 'All' && l.kind !== kind) return false;
         if (!q) return true;
         return l.title.toLowerCase().includes(q) || l.citation.toLowerCase().includes(q);
-      }}).slice(0, 120);
+      }});
+      const shown = filtered.slice(0, 120);
+      countEl.textContent = `Showing ${{shown.length}} of ${{filtered.length.toLocaleString()}} matching instruments`;
 
-      dirEl.innerHTML = filtered.map(l => `
+      dirEl.innerHTML = shown.map(l => `
         <a href="./laws/${{l.id}}.html" class="block p-4 bg-white rounded-xl border border-slate-200 hover:border-red-500 transition shadow-sm">
           <div class="flex items-start justify-between gap-2">
-            <h3 class="text-sm font-bold text-slate-900">${{l.title}}</h3>
+            <h3 class="text-sm font-bold text-slate-900 line-clamp-2">${{l.title}}</h3>
             <span class="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">${{l.kind}}</span>
           </div>
-          <p class="text-xs font-mono text-slate-500 mt-1">${{l.citation}}</p>
-          <p class="text-[11px] text-slate-500 mt-2">Current to: ${{l.current_to}} · ${{l.sections}} sections</p>
+          <p class="text-xs font-mono text-slate-500 mt-1 truncate">${{l.citation}}</p>
+          <p class="text-[11px] text-slate-500 mt-2">${{l.jurisdiction}}</p>
         </a>
       `).join('');
     }}
 
     titleInput.addEventListener('input', renderDirectory);
+    jurSelect.addEventListener('change', renderDirectory);
     kindSelect.addEventListener('change', renderDirectory);
     renderDirectory();
   </script>
@@ -247,30 +197,82 @@ def render_index(laws: list, built_at: str) -> str:
 </html>"""
 
 
+def iter_rows():
+    if os.environ.get("MOCK_JSONL"):
+        with open(os.environ["MOCK_JSONL"], encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    yield json.loads(line)
+        return
+
+    from datasets import load_dataset
+    from huggingface_hub import HfApi
+
+    api = HfApi()
+    repo_files = api.list_repo_files("a2aj/canadian-laws", repo_type="dataset")
+    data_dirs = sorted(
+        {
+            f.split("/")[0]
+            for f in repo_files
+            if "/" in f and f.endswith(".parquet") and ("LEGISLATION-" in f or "REGULATIONS-" in f)
+        }
+    )
+    print(f"Found {len(data_dirs)} jurisdiction folders: {', '.join(data_dirs)}")
+
+    for data_dir in data_dirs:
+        print(f"Loading {data_dir}...")
+        ds = load_dataset("a2aj/canadian-laws", data_dir=data_dir, split="train", streaming=True)
+        for row in ds:
+            yield row
+
+
 def main():
     LAWS_DIR.mkdir(parents=True, exist_ok=True)
-    laws = []
-    limit = int(os.environ.get("LIMIT_ACTS", "0"))
+    items = []
+    jurisdictions = set()
+    seen_ids = set()
+    limit = int(os.environ.get("LIMIT_LAWS", "0"))
 
-    for kind, folder in [("Act", "acts"), ("Regulation", "regulations")]:
-        search_dir = XML_ROOT / folder
-        if not search_dir.exists():
+    for idx, row in enumerate(iter_rows()):
+        dataset_code = pick_first(row, ("dataset",), "LEGISLATION-FED")
+        kind, jur_code, jur_name = parse_dataset_code(dataset_code)
+        title = pick_first(row, ("name_en", "title_en", "name_fr", "title_fr", "citation_en"), f"Statute {idx+1}")
+        citation = pick_first(row, ("citation_en", "citation_fr", "citation"), dataset_code)
+        body = pick_first(
+            row,
+            ("unofficial_text_en", "text_en", "full_text_en", "unofficial_text_fr", "text_fr", "text"),
+            "",
+        )
+        if not body:
             continue
-        for xml_file in sorted(search_dir.glob("*.xml")):
-            parsed = parse_xml_file(xml_file, kind)
-            if parsed:
-                laws.append(parsed)
-                (LAWS_DIR / f"{parsed['id']}.html").write_text(
-                    render_law_page(parsed), encoding="utf-8"
-                )
-            if limit and len(laws) >= limit:
-                break
-        if limit and len(laws) >= limit:
+
+        source_url = pick_first(row, ("upstream_url_en", "url_en", "upstream_url_fr", "url"), "")
+        base_id = slugify(f"{jur_code}-{citation}-{title[:40]}")
+        law_id = base_id
+        suffix = 1
+        while law_id in seen_ids:
+            suffix += 1
+            law_id = f"{base_id}-{suffix}"
+        seen_ids.add(law_id)
+
+        item = {
+            "id": law_id,
+            "kind": kind,
+            "jurisdiction": jur_name,
+            "title": title,
+            "citation": citation,
+            "source_url": source_url,
+        }
+        items.append(item)
+        jurisdictions.add(jur_name)
+        (LAWS_DIR / f"{law_id}.html").write_text(render_law_page(item, body), encoding="utf-8")
+
+        if limit and len(items) >= limit:
             break
 
     built_at = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    (DIST / "index.html").write_text(render_index(laws, built_at), encoding="utf-8")
-    print(f"Generated {len(laws)} statutory pages in {DIST}")
+    (DIST / "index.html").write_text(render_index(items, list(jurisdictions), built_at), encoding="utf-8")
+    print(f"Generated {len(items)} statutory pages across {len(jurisdictions)} jurisdictions.")
 
 
 if __name__ == "__main__":
