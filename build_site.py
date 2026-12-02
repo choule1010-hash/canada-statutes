@@ -47,12 +47,35 @@ def parse_dataset_code(code: str):
     return kind, jur_code, jur_name
 
 
+# Pagefind holds the whole search index in memory while building it. Indexing the
+# full text of every statute (~1 GB) exhausts the build machine's memory, so only
+# the first INDEX_CHARS characters of each statute are made searchable. Every page
+# still displays its complete text. Set INDEX_CHARS=0 to index everything.
+INDEX_CHARS = int(os.environ.get("INDEX_CHARS", "1000"))
+
+
 def render_law_page(item: dict, body_text: str) -> str:
-    paragraphs = "".join(
-        f'<p class="text-sm text-slate-700 leading-relaxed mt-2.5 whitespace-pre-line">{html.escape(p)}</p>'
-        for p in body_text.split("\n\n")
-        if p.strip()
-    )
+    parts = []
+    budget = INDEX_CHARS if INDEX_CHARS > 0 else None
+    for p in body_text.split("\n\n"):
+        if not p.strip():
+            continue
+        if budget is None or len(p) <= budget:
+            inner = html.escape(p)
+            if budget is not None:
+                budget -= len(p)
+        elif budget == 0:
+            inner = f'<span data-pagefind-ignore="all">{html.escape(p)}</span>'
+        else:
+            # Split mid-paragraph at the nearest whitespace so a word isn't cut in half.
+            cut = p.rfind(" ", 0, budget)
+            cut = cut if cut > 0 else budget
+            inner = f'{html.escape(p[:cut])}<span data-pagefind-ignore="all">{html.escape(p[cut:])}</span>'
+            budget = 0
+        parts.append(
+            f'<p class="text-sm text-slate-700 leading-relaxed mt-2.5 whitespace-pre-line">{inner}</p>'
+        )
+    paragraphs = "".join(parts)
     source_link = (
         f'<a href="{html.escape(item["source_url"])}" target="_blank" rel="noopener noreferrer" '
         f'class="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:text-red-700">Official Source &nearr;</a>'
